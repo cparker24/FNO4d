@@ -123,6 +123,13 @@ def main():
     print(f"Sanity check (traced vs eager, event 0): max diff = {max_diff:.3e}")
     if max_diff > args.atol:
         raise RuntimeError(f"Traced module diverges from eager by {max_diff:.3e} > atol={args.atol}")
+    # The sanity-check call above consumed bank[0], advancing the counter to
+    # 1 -- reset again so the module actually SAVED below still returns
+    # bank[0] on its first real call. Without this, the saved module's first
+    # forward() call returns bank[1], a permanent one-event offset against
+    # the ground-truth bank (whose own build script resets counter=0
+    # immediately before its save, with no consuming call in between).
+    traced.counter.zero_()
 
     # Confirm distinct events really are distinct (counter genuinely
     # advances and selects different bank rows) -- call N times with a
