@@ -58,7 +58,7 @@ from training_utils import (RunLog, patch_trainer_logging, patch_trainer_checkpo
                              save_last_checkpoint)
 from parse_training_log import TrainingHistory
 from norm_utils import build_normalizer
-from fluid_datasets import FluidDataset
+from fluid_datasets import FluidDataset, vz_index_after_drop
 from masked_loss import TailMaskedLoss
 
 # ---------------------------------------------------------------------------
@@ -101,6 +101,14 @@ etaslice        = _slice(cfg.get('etaslice', [None, None]))
 tauslice        = _slice(cfg.get('tauslice', [None, -1]))
 min_ntau_freezeout = cfg.get('min_ntau_freezeout', 10)
 drop_channels   = cfg.get('drop_channels', None)
+# Eta-mirror augmentation (training set only -- see fluid_datasets.py's
+# _FluidDatasetBase docstring): doubles effective training samples with a
+# lazily-computed eta-flipped, vz-negated copy of each real event. Tested
+# against an explicit eta-symmetry loss-term alternative in a local CPU
+# pilot before adopting this (the loss-term approach risks fighting real
+# per-event directed-flow fluctuation; augmentation cannot, since it never
+# constrains any single prediction) -- see CURRENT_MODEL_STATUS.md.
+eta_mirror_augment = cfg.get('eta_mirror_augment', False)
 # Storage dtype for the master train/val arrays held in host RAM -- 'float32'
 # (default, unchanged behavior) or 'float16' to halve their resident size on
 # a host-RAM-bound run. Every per-batch consumer already upcasts to float32
@@ -177,6 +185,7 @@ log(f'etaslice:        {etaslice}')
 log(f'tauslice:        {tauslice}')
 log(f'min_ntau_freezeout: {min_ntau_freezeout}')
 log(f'drop_channels:   {drop_channels}')
+log(f'eta_mirror_augment: {eta_mirror_augment}')
 log(f'train_ratio:     {train_ratio}' + (' (ignored -- validation_files set)' if validation_files else ''))
 log(f'log_directly:    {log_directly}')
 log(f'nevents(in):     {nevents_in}')
@@ -299,6 +308,10 @@ n_features = arr.shape[1]
 log(f'n_features (from data): {n_features}')
 test_resolutions = [arr.shape[2]]
 
+vz_channel = vz_index_after_drop(drop_channels) if eta_mirror_augment else None
+if eta_mirror_augment:
+    log(f'eta_mirror_augment: vz_channel={vz_channel} (post-drop_channels index)')
+
 # ---------------------------------------------------------------------------
 # train / val split
 # ---------------------------------------------------------------------------
@@ -351,8 +364,8 @@ log(f'Using device: {device}')
 # datasets and loaders
 # ---------------------------------------------------------------------------
 _t = perf_counter()
-dataset_train = FluidDataset(data_train)
-dataset_test  = FluidDataset(data_verify)
+dataset_train = FluidDataset(data_train, eta_mirror_augment=eta_mirror_augment, vz_channel=vz_channel)
+dataset_test  = FluidDataset(data_verify)  # never augmented -- eval must reflect genuine events
 
 train_loader = DataLoader(dataset_train, batch_size=batch_size, shuffle=True)
 

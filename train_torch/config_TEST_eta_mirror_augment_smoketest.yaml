@@ -1,0 +1,48 @@
+# SMOKE TEST ONLY -- correctness check for eta_mirror_augment in
+# train_torch.py / fluid_datasets.py. Few events, few epochs, local data.
+# Not a production training run.
+#
+# Usage:
+#   python train_torch.py --config config_TEST_eta_mirror_augment_smoketest.yaml
+
+data_source: local
+
+odir:      ./out_TEST_eta_mirror_augment_smoketest
+model_dir: ./checkpoints_TEST_eta_mirror_augment_smoketest
+
+input_dir: /home/jetscape-user/rootfiles
+input_files:
+  - AuAu_50ev_30_40_eta4_n65_symgrid.root
+validation_files:
+  - AuAu_valid20ev_30_40_eta4_n65_symgrid.root
+
+nevents_in: 3
+
+normalization:
+  name: etau75_3d
+  alpha: 1.0
+
+eta_mirror_augment: true
+drop_channels: [1]
+
+train_ratio: 0.8           # ignored -- validation_files is set
+xyslice:  null
+etaslice: null
+tauslice: [null, 20]
+min_ntau_freezeout: 10
+
+hidden_channels: 8
+n_modes: [8, 8, 16, 8]
+
+n_epochs: 2
+batch_size: 1
+checkpoint_freq: null
+min_save_epoch:  null
+save_last: true
+eval_interval: 1
+test_batch_sizes: [2]
+
+lr: 8.0e-3
+weight_decay: 1.0e-4
+
+log_directly: true

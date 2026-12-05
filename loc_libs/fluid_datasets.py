@@ -2,6 +2,27 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
+# RootBulkWriter.cc's fixed per-event write order, before any drop_channels.
+FULL_CHANNEL_ORDER = ['energy_density', 'temperature', 'vx', 'vy', 'vz']
+
+
+def vz_index_after_drop(drop_channels):
+    """Index of the vz channel in an array that has already had
+    drop_channels removed (see read_3d_data's drop_channels kwarg) -- e.g.
+    drop_channels=[1] (temperature) shifts vz from index 4 to index 3.
+    Needed by eta-mirror augmentation (FluidDataset's eta_mirror_augment),
+    which must negate the right channel regardless of which channels were
+    dropped upstream.
+    """
+    full_vz_idx = FULL_CHANNEL_ORDER.index('vz')
+    if not drop_channels:
+        return full_vz_idx
+    if full_vz_idx in drop_channels:
+        raise ValueError("vz itself is in drop_channels -- eta-mirror augmentation "
+                          "has nothing to negate and should not be enabled")
+    dropped_before = sum(1 for d in drop_channels if d < full_vz_idx)
+    return full_vz_idx - dropped_before
+
 
 # ---------------------------------------------------------------------------
 # Helper shared by both base classes
@@ -42,21 +63,63 @@ class _FluidDatasetBase(Dataset):
     Layout: (events, channels, x, y, eta, tau).
     Returns the first tau step repeated as input x and steps 1..T-1 as target y.
     Subclasses implement _to_tensor() to control the return type.
+
+    Parameters
+    ----------
+    eta_mirror_augment : bool
+        When True, doubles the effective dataset: index >= n_samples returns
+        a lazily-computed eta-reflected copy of event (idx - n_samples) --
+        eta axis flipped, vz channel negated, every other channel
+        unchanged. Motivated by a found, reproducible FNO v_z bias that is
+        the same sign/shape regardless of whether the model was trained on
+        or held out from a given event (see CURRENT_MODEL_STATUS.md and
+        FNO_VZ_BIAS_INVESTIGATION.md) -- this augmentation can only remove
+        bias tied to the model's own treatment of +eta vs -eta, since it
+        never constrains any single prediction (unlike an explicit
+        eta-symmetry loss term, which risks fighting genuine per-event
+        directed-flow fluctuation -- see the pilot comparison that
+        motivated choosing augmentation over a loss penalty).
+        The mirrored copy is computed on the fly in __getitem__, never
+        materialised for the full dataset at once, so this does not double
+        the resident size of the (potentially host-RAM-bound) master array.
+        Must only be used on the TRAINING dataset, never on eval/test data
+        -- evaluation should reflect genuine, unaugmented events.
+    vz_channel : int or None
+        Index of the vz channel in `data` (after any drop_channels has
+        already been applied upstream) -- required when
+        eta_mirror_augment=True. See fluid_datasets.vz_index_after_drop().
     """
 
-    def __init__(self, data):
+    def __init__(self, data, eta_mirror_augment=False, vz_channel=None):
         self.data = data
         self.time_steps = data.shape[-1]
         self.n_samples = data.shape[0]
-        print("Numpy data shape: ", data.shape)
+        self.eta_mirror_augment = eta_mirror_augment
+        self.vz_channel = vz_channel
+        if eta_mirror_augment and vz_channel is None:
+            raise ValueError("eta_mirror_augment=True requires vz_channel to be set")
+        aug_msg = (f' (eta-mirror augmentation ON -> {2 * self.n_samples} effective samples,'
+                   f' vz_channel={vz_channel})' if eta_mirror_augment else '')
+        print("Numpy data shape: ", data.shape, aug_msg)
 
     def __len__(self):
-        return self.n_samples
+        return 2 * self.n_samples if self.eta_mirror_augment else self.n_samples
+
+    def _eta_mirror(self, ev):
+        """ev: (channels, x, y, eta, tau). Flip eta axis, negate vz channel --
+        physical eta-reflection (vz -> -vz; energy density/vx/vy unchanged)."""
+        mirrored = ev[:, :, :, ::-1, :].copy()
+        mirrored[self.vz_channel] = -mirrored[self.vz_channel]
+        return mirrored
 
     def __getitem__(self, idx):
-        x_initial = self.data[idx, :, :, :, :, :1]
+        if self.eta_mirror_augment and idx >= self.n_samples:
+            ev = self._eta_mirror(self.data[idx - self.n_samples])
+        else:
+            ev = self.data[idx]
+        x_initial = ev[:, :, :, :, :1]
         x = np.repeat(x_initial, self.time_steps - 1, axis=-1)
-        y = self.data[idx, :, :, :, :, 1:self.time_steps]
+        y = ev[:, :, :, :, 1:self.time_steps]
         return {'x': self._to_tensor(x), 'y': self._to_tensor(y)}
 
     def _to_tensor(self, arr):

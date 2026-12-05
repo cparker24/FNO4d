@@ -1,0 +1,140 @@
+# ---------------------------------------------------------------------------
+# FNO training config — pure PyTorch — Lambda Cloud (1x A100/H100 80GB)
+#
+# IDENTICAL to config_lambda_symgrid_eta4_n65_notemp_extended_90split_
+# etamodes32.yaml (the exact recipe that produced the current production
+# checkpoint, checkpoints_lambda_symgrid_doubled) EXCEPT for one new flag:
+# eta_mirror_augment: true (see train_torch.py / fluid_datasets.py).
+#
+# Why: the production checkpoint has a real, reproducible v_z bias --
+# same sign/shape whether the model is evaluated on training or held-out
+# validation events (bank-playback cross-check, all four centralities;
+# see CURRENT_MODEL_STATUS.md) -- ruling out overfitting as the cause.
+# Examining the loss (train_torch.py's H1Loss) found no symmetry-aware
+# term of any kind; and MUSIC's own ground truth v_z is itself close to
+# eta-antisymmetric (checked directly from the bank-playback diagnostics
+# before deciding how to intervene), so the model's own bias is the
+# target, not something MUSIC's data forces it to reproduce.
+#
+# Two candidate fixes were considered: an explicit eta-mirror-symmetry
+# loss-term penalty, or training-data augmentation (flip eta, negate v_z,
+# add as an extra training sample). The penalty approach was rejected --
+# real MUSIC events have genuine per-event v_z fluctuation (checked: at
+# eta~0 this fluctuation's std is comparable to or larger than the
+# systematic bias itself), so a hard per-event symmetry constraint risks
+# fighting real physics the model needs to reproduce. Augmentation cannot
+# do this, since it never constrains any single prediction -- it only
+# removes whatever the model has learned that's tied to the arbitrary
+# labeling of +eta vs -eta rather than the physical content.
+#
+# Validated in a local CPU pilot before committing to this full retrain
+# (small cropped grid, small architecture, ~2M params, 16 real events +
+# 16 eta-mirrored copies added on top -- NOT substituted for real data,
+# which was tried first and looked confounded/negative): 6 seeds, paired
+# comparison against an unaugmented baseline on the same real events,
+# mean |FNO v_z - MUSIC v_z| across eta dropped from 0.0048 to 0.0026
+# (roughly halved), consistent in 5/6 seeds. Not clearing p<0.05 with
+# only 6 seeds, but about as strong a signal as 6 seeds can give, and the
+# per-eta curve confirmed it's a real structural effect (the baseline's
+# ~+0.008 peak bias near eta~-1.2 was cut roughly in half), not noise
+# cancellation. See FnoHydro/example/pilot_vz_symmetry_check.py (copied
+# from FNO4d/train_torch/ into js-contrib for reference) for the exact
+# pilot methodology.
+#
+# Usage:
+#   python train_torch.py --config config_lambda_symgrid_doubled_eta_mirror_augment.yaml
+#
+# Run via setup_and_train_lambda.sh (same script, no changes needed --
+# TRAIN_CONFIG is already parameterized):
+#   TRAIN_CONFIG=config_lambda_symgrid_doubled_eta_mirror_augment.yaml bash setup_and_train_lambda.sh
+# ---------------------------------------------------------------------------
+
+# --- mode selection ---
+data_source: gcs_download   # downloads input_files to local_data_dir, then trains locally
+
+# --- output ---
+# Distinct from the production checkpoint's own output -- this must never
+# overwrite checkpoints_lambda_symgrid_doubled.
+odir:      ./out_lambda_symgrid_doubled_eta_mirror_augment
+model_dir: ./checkpoints_lambda_symgrid_doubled_eta_mirror_augment
+
+# --- input data ---
+# IDENTICAL to the production config's doubled (100 ev/centrality, v2
+# batch included) input set -- see that config's own header for the full
+# provenance/rationale.
+input_files:
+  - gs://test_fno/training_data/eta4_n65_symgrid/AuAu_50ev_0_10_eta4_n65_symgrid.root
+  - gs://test_fno/training_data/eta4_n65_symgrid/AuAu_50ev_10_20_eta4_n65_symgrid.root
+  - gs://test_fno/training_data/eta4_n65_symgrid/AuAu_50ev_20_30_eta4_n65_symgrid.root
+  - gs://test_fno/training_data/eta4_n65_symgrid/AuAu_50ev_30_40_eta4_n65_symgrid.root
+  - gs://test_fno/training_data/eta4_n65_symgrid/AuAu_50ev_v2_0_10_eta4_n65_symgrid.root
+  - gs://test_fno/training_data/eta4_n65_symgrid/AuAu_50ev_v2_10_20_eta4_n65_symgrid.root
+  - gs://test_fno/training_data/eta4_n65_symgrid/AuAu_50ev_v2_20_30_eta4_n65_symgrid.root
+  - gs://test_fno/training_data/eta4_n65_symgrid/AuAu_50ev_v2_30_40_eta4_n65_symgrid.root
+
+# Dedicated validation set (20 events/centrality, seed 802701) -- identical
+# to the production config, and deliberately NOT augmented (eta_mirror_augment
+# only ever applies to the training dataset -- see fluid_datasets.py).
+validation_files:
+  - gs://test_fno/validation_data/eta4_n65_symgrid/AuAu_valid20ev_0_10_eta4_n65_symgrid.root
+  - gs://test_fno/validation_data/eta4_n65_symgrid/AuAu_valid20ev_10_20_eta4_n65_symgrid.root
+  - gs://test_fno/validation_data/eta4_n65_symgrid/AuAu_valid20ev_20_30_eta4_n65_symgrid.root
+  - gs://test_fno/validation_data/eta4_n65_symgrid/AuAu_valid20ev_30_40_eta4_n65_symgrid.root
+
+nevents_in: -1            # events to load (-1 = all), applies to both input_files and validation_files
+
+# --- GCS authentication [gcs] ---
+gcs_key_file: ./fnotest-wayne-gcs.json
+
+# --- GCS download cache [download] ---
+local_data_dir:    ../data  # downloaded ROOT files are cached here
+overwrite_cache:   false    # true = re-download even if size matches
+gcs_show_progress: null     # null=auto  true=always  false=never
+
+# --- post-training GCS upload [gcs] ---
+# Distinct run name -- must never overwrite the production checkpoint's own
+# GCS run output (gs://test_fno/runs/symgrid_eta4_n65_notemp_extended_90split_etamodes32).
+gcs_output_prefix: gs://test_fno/runs/symgrid_doubled_eta_mirror_augment
+
+# --- normalisation ---
+normalization:
+  name: etau75_3d              # tau-only scaling of channel 0; unaffected by drop_channels below
+  alpha: 1.0
+
+# IDENTICAL rationale to the production config -- see its header.
+storage_dtype: float16
+
+# --- data preparation --- (all identical to the production config)
+train_ratio: 0.9           # ignored -- validation_files is set above, so ALL of input_files trains
+drop_channels: [1]         # drop temperature (index 1 of [rho, T, vx, vy, vz])
+xyslice:  null
+etaslice: null
+tauslice: [null, 120]
+min_ntau_freezeout: 10
+
+# --- THE ONE CHANGE vs. the production config ---
+# Doubles effective training samples with a lazily-computed eta-flipped,
+# vz-negated copy of each real event (see fluid_datasets.py's
+# _FluidDatasetBase docstring). Never applied to validation_files.
+eta_mirror_augment: true
+
+# --- model --- (identical architecture to the production config)
+hidden_channels: 16
+n_modes: [32, 32, 32, 16] # Fourier modes [x, y, eta, tau]
+
+# --- training ---
+n_epochs: 50               # unchanged from the production config
+batch_size: 1
+checkpoint_freq: null     # save checkpoint every N epochs; null = disabled
+min_save_epoch:  null     # skip best/checkpoint saves before this epoch; null = save from epoch 0
+save_last: true           # save final epoch state to model_dir/last_model.*
+eval_interval: 2          # run evaluation every N epochs
+test_batch_sizes: [2]     # eval batch size per test resolution
+
+# --- optimizer ---
+# CosineAnnealingLR's T_max tracks n_epochs (=50 here).
+lr: 8.0e-3
+weight_decay: 1.0e-4
+
+# --- logging ---
+log_directly: true        # mirror output to training.log
