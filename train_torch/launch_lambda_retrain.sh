@@ -11,18 +11,16 @@
 #   ./launch_lambda_retrain.sh <instance-ip> [train-config] [ssh-user] [gcs-key-path] [ssh-key]
 #
 #   instance-ip   required. The Lambda instance's public IP.
-#   train-config  optional. Defaults to config_lambda_widened_eta4_n65.yaml
-#                 (the full-scale doubled-eta-range/cell-count retrain,
-#                 hidden_channels=16, needs an 80GB A100/H100 -- see
-#                 js-contrib contribs/FnoHydro/PARTICLIZATION_INVESTIGATION.md's
-#                 "Pilot: doubling the trained eta range AND cell count"
-#                 and "Full-scale widened-eta training data generation"
-#                 sections). The previous default,
-#                 config_lambda_32step_tau120_maskedloss.yaml (the
-#                 tail-masked-loss retrain over the original eta2_n33 grid,
-#                 fits a 40GB A100 -- see that doc's "Root cause of the
-#                 yield deficit" section), is still available by passing it
-#                 explicitly as the 2nd argument.
+#   train-config  optional. Defaults to
+#                 config_lambda_symgrid_doubled_eta_mirror_augment.yaml, the
+#                 current production training recipe -- see js-contrib
+#                 contribs/FnoHydro/CURRENT_MODEL_STATUS.md for what it is
+#                 and why. Every earlier config (the widened-eta-range
+#                 lineage, the original eta2_n33-grid configs, the
+#                 warm-restart/2030-only ablations) is archived under
+#                 train_torch/archive_configs/ -- still usable by passing
+#                 its path explicitly as the 2nd argument, e.g.
+#                 archive_configs/config_lambda_32step_tau120.yaml.
 #   ssh-user      optional. Defaults to ubuntu (Lambda's default image user).
 #   gcs-key-path  optional. Defaults to train_gcs/fnotest-wayne-gcs.json next
 #                 to this script.
@@ -31,7 +29,7 @@
 #
 # Example:
 #   ./launch_lambda_retrain.sh 123.45.67.89
-#   ./launch_lambda_retrain.sh 123.45.67.89 config_lambda_32step_tau120.yaml
+#   ./launch_lambda_retrain.sh 123.45.67.89 archive_configs/config_lambda_32step_tau120.yaml
 #
 # What it does, concretely:
 #   1. scp the GCS key to ~/fnotest-wayne-gcs.json on the instance.
@@ -55,7 +53,7 @@ die()  { echo "[launch_lambda_retrain] ERROR: $*" >&2; exit 1; }
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 INSTANCE_IP="${1:-}"
-TRAIN_CONFIG="${2:-config_lambda_symgrid_eta4_n65_notemp_extended_90split_etamodes32.yaml}"
+TRAIN_CONFIG="${2:-config_lambda_symgrid_doubled_eta_mirror_augment.yaml}"
 SSH_USER="${3:-ubuntu}"
 GCS_KEY_PATH="${4:-$SCRIPT_DIR/../train_gcs/fnotest-wayne-gcs.json}"
 SSH_KEY="${5:-$HOME/.ssh/id_ed25519}"

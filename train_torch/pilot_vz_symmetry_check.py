@@ -1,9 +1,12 @@
 #!/usr/bin/env python
 """Cheap, local (CPU, small-grid, few-epoch) pilot to test directionally
 whether eta-mirror data augmentation (train also on a flipped-eta,
-negated-vz copy of each event) reduces the FNO's systematic v_z
-eta-asymmetry bias found in CURRENT_MODEL_STATUS.md / the bank-playback
-bulk diagnostics, BEFORE committing to a full Lambda Cloud retrain.
+negated-vz copy of each event), and/or domain_padding along eta (FNO's
+built-in mechanism for non-periodic domains -- see neuralop.models.fno's
+domain_padding kwarg, never used by any checkpoint trained so far),
+reduce the FNO's systematic v_z eta-asymmetry bias found in
+CURRENT_MODEL_STATUS.md / the bank-playback bulk diagnostics, BEFORE
+committing to a full Lambda Cloud retrain.
 
 NOT a production-architecture run: cropped transverse grid, short tau
 window, small hidden_channels/n_modes, 8 training events, so this is
@@ -18,6 +21,7 @@ Usage:
     python pilot_vz_symmetry_check.py --augment 1 --out pilot_augmented
 """
 import argparse
+import os
 import sys
 import time
 
@@ -25,16 +29,77 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset, DataLoader
 
-sys.path.insert(0, "/home/jetscape-user/FNO4d/loc_libs")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "loc_libs"))
 from read_3d_root import read_3d_data
 from norm_utils import build_normalizer
 from masked_loss import TailMaskedLoss
 from neuralop.models import FNO
 from neuralop import H1Loss
 
-TRAIN_ROOT = "/home/jetscape-user/rootfiles/AuAu_50ev_20_30_eta4_n65_symgrid.root"
-VALID_ROOT = "/home/jetscape-user/rootfiles/AuAu_valid20ev_20_30_eta4_n65_symgrid.root"
+_ROOTFILES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "rootfiles")
+TRAIN_ROOT = os.path.join(_ROOTFILES_DIR, "AuAu_50ev_20_30_eta4_n65_symgrid.root")
+VALID_ROOT = os.path.join(_ROOTFILES_DIR, "AuAu_valid20ev_20_30_eta4_n65_symgrid.root")
 VZ_CHANNEL = 3  # order after drop_channels=[1]: [energy_density, vx, vy, vz]
+
+
+class ModalDomainPadding(torch.nn.Module):
+    """Drop-in replacement for neuralop.layers.padding.DomainPadding that
+    supports pad modes other than zero/"constant" -- "replicate" (repeat
+    the edge value outward) and "reflect" (mirror the field, excluding
+    the edge point itself, like torch.nn.functional.pad's reflect mode).
+
+    Needed because F.pad's reflect/replicate only support up to 3 spatial
+    dims, but our tensors are (batch, channel, x, y, eta, tau) = 4 spatial
+    dims -- so padding is applied manually, one axis at a time, via
+    torch.cat, which has no such dimensionality limit.
+
+    Same external interface as the real DomainPadding (pad(x)/unpad(x)),
+    so it can be swapped in after FNO construction:
+        model.domain_padding = ModalDomainPadding(fractions, mode="replicate")
+    """
+
+    def __init__(self, domain_padding, mode="constant"):
+        super().__init__()
+        self.domain_padding = domain_padding
+        self.mode = mode
+        self._unpad_indices = dict()
+
+    def _pad_axis(self, x, axis, amount):
+        if amount == 0:
+            return x
+        if self.mode == "constant":
+            shape = list(x.shape)
+            shape[axis] = amount
+            zeros = torch.zeros(shape, dtype=x.dtype, device=x.device)
+            return torch.cat([zeros, x, zeros], dim=axis)
+        elif self.mode == "replicate":
+            pre = x.narrow(axis, 0, 1).repeat_interleave(amount, dim=axis)
+            post = x.narrow(axis, x.shape[axis] - 1, 1).repeat_interleave(amount, dim=axis)
+            return torch.cat([pre, x, post], dim=axis)
+        elif self.mode == "reflect":
+            pre = x.narrow(axis, 1, amount).flip(axis)
+            post = x.narrow(axis, x.shape[axis] - amount - 1, amount).flip(axis)
+            return torch.cat([pre, x, post], dim=axis)
+        else:
+            raise ValueError(f"unknown padding mode {self.mode!r}")
+
+    def pad(self, x):
+        resolution = x.shape[2:]
+        if isinstance(self.domain_padding, (float, int)):
+            self.domain_padding = [float(self.domain_padding)] * len(resolution)
+        padding = [round(p * r) for p, r in zip(self.domain_padding, resolution)]
+
+        out = x
+        for i, amount in enumerate(padding):
+            out = self._pad_axis(out, axis=2 + i, amount=amount)
+
+        unpad_list = [slice(p, -p) if p > 0 else slice(None) for p in padding]
+        self._unpad_indices[f"{list(out.shape[2:])}"] = (Ellipsis,) + tuple(unpad_list)
+        return out
+
+    def unpad(self, x):
+        unpad_indices = self._unpad_indices[f"{list(x.shape[2:])}"]
+        return x[unpad_indices]
 ETA_AXIS_IN_EVENT = 2  # per-event array (channels, nx, ny, neta, tau) -> neta is axis 2... see note below
 
 
@@ -76,7 +141,9 @@ def run_one_seed(seed, arr_train, arr_eval, eta_grid, args, tag):
 
     model = FNO(in_channels=n_features, out_channels=n_features,
                 n_modes=args.n_modes, hidden_channels=args.hidden_channels,
-                projection_channel_ratio=2)
+                projection_channel_ratio=2, domain_padding=args.domain_padding)
+    if args.domain_padding is not None and args.padding_mode != "constant":
+        model.domain_padding = ModalDomainPadding(args.domain_padding, mode=args.padding_mode)
     n_params = sum(p.numel() for p in model.parameters())
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
@@ -128,7 +195,9 @@ def run_one_seed(seed, arr_train, arr_eval, eta_grid, args, tag):
 
     np.savez(f"{tag}.npz", eta_grid=eta_grid, fno_mean=fno_mean, gt_mean=gt_mean,
              fno_vz_per_event=fno_vz_per_event, gt_vz_per_event=gt_vz_per_event,
-             n_params=n_params, augment=args.augment)
+             n_params=n_params, augment=args.augment,
+             domain_padding=args.domain_padding if args.domain_padding else [0, 0, 0, 0],
+             padding_mode=args.padding_mode)
 
 
 def main():
@@ -140,6 +209,19 @@ def main():
     p.add_argument("--n-tau", type=int, default=30)
     p.add_argument("--hidden-channels", type=int, default=8)
     p.add_argument("--n-modes", type=int, nargs=4, default=[10, 10, 16, 8])
+    p.add_argument("--padding-mode", type=str, default="constant",
+                    choices=["constant", "replicate", "reflect"],
+                    help="how domain_padding fills the padded region: 'constant' "
+                         "(zero, matches neuralop's built-in DomainPadding, the only "
+                         "mode it supports), 'replicate' (repeat the edge value "
+                         "outward), or 'reflect' (mirror the field, excluding the "
+                         "edge point). Ignored if --domain-padding is not set.")
+    p.add_argument("--domain-padding", type=float, nargs=4, default=None,
+                    metavar=("PAD_X", "PAD_Y", "PAD_ETA", "PAD_TAU"),
+                    help="per-axis zero-padding fraction before the spectral conv "
+                         "(FNO's domain_padding, order matches --n-modes: x,y,eta,tau). "
+                         "e.g. '0 0 0.25 0' pads only eta by 25%%. Default: no padding "
+                         "(matches every checkpoint trained so far).")
     p.add_argument("--n-epochs", type=int, default=15)
     p.add_argument("--lr", type=float, default=8e-3)
     p.add_argument("--seeds", type=str, default="0",

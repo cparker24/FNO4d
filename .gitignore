@@ -10,6 +10,7 @@ build*/
 train/*.json
 *.svg
 train*/*/
+!train_torch/archive_configs/
 train*/*.pt
 train*/*.pkl
 train*/*/*.json

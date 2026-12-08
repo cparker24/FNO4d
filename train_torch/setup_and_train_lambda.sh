@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # setup_and_train_lambda.sh
 #
-# Clones FNO4d, installs its environment, runs the symmetric-grid /
-# notemp-extended-90split / etamodes32 training job
-# (config_lambda_symgrid_eta4_n65_notemp_extended_90split_etamodes32.yaml),
-# and relies on train_torch.py's own end-of-run step to upload the trained
+# Clones FNO4d, installs its environment, runs the current production
+# training job (config_lambda_symgrid_doubled_eta_mirror_augment.yaml --
+# see js-contrib contribs/FnoHydro/CURRENT_MODEL_STATUS.md for what it is
+# and why), and relies on train_torch.py's own end-of-run step to upload
+# the trained
 # checkpoint and logs back to GCS. Meant for a fresh Lambda Cloud GPU
 # instance (sized for a single A100/H100 80GB -- see that config's header
 # for the memory estimate this targets).
@@ -41,14 +42,16 @@
 #     torch build if one isn't already importable)
 #   - Copies the staged GCS key into train_torch/
 #   - Runs training with
-#     config_lambda_symgrid_eta4_n65_notemp_extended_90split_etamodes32.yaml.
-#     Input (training + dedicated validation) ROOT files are downloaded from
+#     config_lambda_symgrid_doubled_eta_mirror_augment.yaml. Input (training
+#     + dedicated validation) ROOT files are downloaded from
 #     gs://test_fno/training_data/eta4_n65_symgrid/ and
 #     gs://test_fno/validation_data/eta4_n65_symgrid/ to ../data/ on first
 #     run (cached after that); the trained checkpoint and logs are uploaded
-#     back to gs://test_fno/runs/symgrid_eta4_n65_notemp_extended_90split_etamodes32/{checkpoints,logs}
+#     back to gs://test_fno/runs/symgrid_doubled_eta_mirror_augment/{checkpoints,logs}
 #     automatically by train_torch.py itself (gcs_output_prefix in the
-#     config) -- no separate upload step needed here.
+#     config) -- no separate upload step needed here. To run an older,
+#     archived config instead, pass it explicitly via TRAIN_CONFIG -- see
+#     archive_configs/README.md.
 #
 # Override any of these via environment variables before running, e.g.
 #   FNO4D_BRANCH=some-other-branch GCS_KEY_SRC=~/other-key.json bash setup_and_train_lambda.sh
@@ -62,7 +65,7 @@ FNO4D_REPO_URL="${FNO4D_REPO_URL:-https://github.com/cparker24/FNO4d.git}"
 FNO4D_BRANCH="${FNO4D_BRANCH:-cparker/FNO-3D}"
 FNO4D_DIR="${FNO4D_DIR:-$HOME/FNO4d}"
 GCS_KEY_SRC="${GCS_KEY_SRC:-$HOME/fnotest-wayne-gcs.json}"
-TRAIN_CONFIG="${TRAIN_CONFIG:-config_lambda_symgrid_eta4_n65_notemp_extended_90split_etamodes32.yaml}"
+TRAIN_CONFIG="${TRAIN_CONFIG:-config_lambda_symgrid_doubled_eta_mirror_augment.yaml}"
 
 # ── sanity checks before doing anything slow ────────────────────────────────
 command -v nvidia-smi >/dev/null 2>&1 || die "nvidia-smi not found -- is this a GPU instance?"
